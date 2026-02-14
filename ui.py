@@ -1,7 +1,9 @@
 import streamlit as st
-import requests
+from pypdf import PdfReader
+import docx
+from pptx import Presentation
+import io
 
-API_URL = "http://127.0.0.1:8000"
 
 # ---------- PAGE CONFIG ----------
 st.set_page_config(
@@ -9,6 +11,7 @@ st.set_page_config(
     page_icon="🧠",
     layout="centered",
 )
+
 
 # ---------- CUSTOM CSS ----------
 st.markdown(
@@ -85,13 +88,62 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+
+# ---------- HELPER FUNCTIONS ----------
+def extract_text_from_pdf_bytes(file_bytes: bytes, max_pages: int = 5) -> str:
+    reader = PdfReader(io.BytesIO(file_bytes))
+    pages_text = []
+    for i, page in enumerate(reader.pages):
+        if i >= max_pages:
+            break
+        text = page.extract_text() or ""
+        pages_text.append(text)
+    return "\n".join(pages_text)
+
+
+def extract_text_from_docx_bytes(file_bytes: bytes) -> str:
+    doc = docx.Document(io.BytesIO(file_bytes))
+    return "\n".join(p.text for p in doc.paragraphs)
+
+
+def extract_text_from_pptx_bytes(file_bytes: bytes) -> str:
+    prs = Presentation(io.BytesIO(file_bytes))
+    texts = []
+    for slide in prs.slides:
+        for shape in slide.shapes:
+            if hasattr(shape, "text"):
+                texts.append(shape.text)
+    return "\n".join(texts)
+
+
+def extract_text_from_txt_bytes(file_bytes: bytes) -> str:
+    return file_bytes.decode("utf-8", errors="ignore")
+
+
+def extract_text(file) -> str:
+    name = file.name
+    ext = name.split(".")[-1].lower()
+    content = file.read()
+
+    if ext == "pdf":
+        return extract_text_from_pdf_bytes(content)
+    elif ext == "docx":
+        return extract_text_from_docx_bytes(content)
+    elif ext == "pptx":
+        return extract_text_from_pptx_bytes(content)
+    elif ext == "txt":
+        return extract_text_from_txt_bytes(content)
+    else:
+        raise ValueError(f"Unsupported file type: .{ext}")
+
+
 # ---------- LAYOUT ----------
 st.markdown(
     """
     <div class="main-card">
         <div class="app-title">🧠 AI Document Extractor</div>
         <div class="app-subtitle">
-            Upload any PDF, DOCX, PPTX or TXT and let AI extract structured insights.
+            Upload any PDF, DOCX, PPTX or TXT and get clean text + a quick structured preview.
         </div>
     """,
     unsafe_allow_html=True,
@@ -113,7 +165,7 @@ with col_left:
     doc_type = st.selectbox(
         "Document type",
         ["generic", "invoice", "resume", "report"],
-        help="This hint can help the AI decide which fields to focus on.",
+        help="Purely for labeling the output preview.",
     )
 
     extract_clicked = st.button("Extract ✨", type="primary")
@@ -123,11 +175,11 @@ with col_right:
         """
         <div style="font-size:0.9rem; color:#D7D7FF; padding-top:0.35rem;">
         <b>What this tool does:</b><br>
-        • Reads text from structured documents<br>
-        • Sends it to an AI layer to extract key fields<br>
-        • Returns both raw text and structured JSON<br><br>
+        • Reads text from common document formats<br>
+        • Shows the raw extracted text<br>
+        • Builds a simple structured preview (type + first 500 chars)<br><br>
         <span style="font-size:0.8rem; color:#A8A8D8;">
-        This is a demo. For scanned images, you’ll need OCR.
+        This demo does not use a separate backend and runs fully on Streamlit Cloud.
         </span>
         </div>
         """,
@@ -137,37 +189,39 @@ with col_right:
 st.markdown("</div>", unsafe_allow_html=True)  # close main-card
 st.markdown("---")
 
+
 # ---------- EXTRACTION LOGIC ----------
 if uploaded_file is not None and extract_clicked:
-    files = {"file": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type)}
-    params = {"doc_type": doc_type}
     with st.spinner("Extracting from your document... 🔍"):
         try:
-            resp = requests.post(
-                f"{API_URL}/extract",
-                files=files,
-                params=params,
-                timeout=10,  # shorter timeout so it doesn’t hang forever
-            )
-        except requests.exceptions.Timeout:
-            st.error("Backend took too long to respond. Try a smaller or simpler document (≤ ~5MB, few pages).")
+            raw_text = extract_text(uploaded_file)
+        except ValueError as e:
+            st.error(str(e))
         except Exception as e:
-            st.error(f"Could not reach backend API: {e}")
+            st.error(f"Failed to read document: {e}")
         else:
-            if resp.status_code == 200:
-                data = resp.json()
-
+            if not raw_text.strip():
+                st.error(
+                    "Could not extract text. Try exporting as a fresh PDF/DOCX with selectable text (not scanned)."
+                )
+            else:
                 st.markdown('<div class="section-header">📄 Raw text</div>', unsafe_allow_html=True)
                 st.text_area(
                     "Text preview",
-                    data.get("raw_text", "")[:6000],
+                    raw_text[:6000],
                     height=220,
                     label_visibility="collapsed",
                 )
 
-                st.markdown('<div class="section-header">🧩 Structured output</div>', unsafe_allow_html=True)
-                st.json(data.get("extracted", {}))
-            else:
-                st.error(f"Error {resp.status_code}: {resp.text}")
+                # Simple structured preview
+                st.markdown('<div class="section-header">🧩 Structured preview</div>', unsafe_allow_html=True)
+                st.json(
+                    {
+                        "document_type": doc_type,
+                        "filename": uploaded_file.name,
+                        "text_length": len(raw_text),
+                        "preview": raw_text[:500],
+                    }
+                )
 elif uploaded_file is None:
     st.info("Upload a document first, then click Extract ✨.")
